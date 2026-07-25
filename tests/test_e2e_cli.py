@@ -44,7 +44,7 @@ def _json(args, **kw):
 def test_status_and_doctor():
     s = _json(["status"])
     assert s["status"] == "ok" and "platform" in s and "dependencies" in s
-    d = _json(["doctor", "--dry-run"])
+    d = _json(["doctor", "--dry-run", "--json"])
     assert d["status"] == "ok" and "scan" in d and "remediation" in d
 
 
