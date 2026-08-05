@@ -31,10 +31,20 @@ def _cfg(project: str | None = None):
     return cfg
 
 
-def _err(msg: str, **extra) -> dict:
+def _err(msg: str, cfg=None, **extra) -> dict:
     """Structured tool error — a bad call returns a small dict instead of crossing
-    the MCP boundary as a raw traceback (still token-free)."""
-    return {"status": "error", "error": msg, **extra}
+    the MCP boundary as a raw traceback (still token-free). Error messages are
+    sanitized to prevent leaking internal paths/stack traces (SEC-04)."""
+    # Sanitize error message: strip potential path info and limit length.
+    if cfg:
+        max_len = getattr(cfg, 'max_error_length', 256)
+    else:
+        max_len = 256
+    # Remove common path patterns that might leak system info
+    import re
+    sanitized = re.sub(r'(/[^\s:]+)+', '[path]', str(msg))
+    sanitized = sanitized[:max_len] + ('...' if len(str(msg)) > max_len else '')
+    return {"status": "error", "error": sanitized, **extra}
 
 
 def digest(paths: list[str], project: str | None = None, reset: bool = False,
@@ -51,7 +61,7 @@ def digest(paths: list[str], project: str | None = None, reset: bool = False,
     try:
         return run_digest(cfg, paths, reset=reset, fast=fast)
     except Exception as exc:  # noqa: BLE001 - never surface a raw traceback to the client
-        return _err(f"digest failed: {exc}", type=type(exc).__name__)
+        return _err(f"digest failed: {exc}", cfg=cfg, type=type(exc).__name__)
 
 
 def convert(paths: list[str], out_dir: str | None = None, project: str | None = None) -> dict:
@@ -69,7 +79,7 @@ def convert(paths: list[str], out_dir: str | None = None, project: str | None = 
         from .core.digest import convert_to_markdown
         return convert_to_markdown(cfg, paths, out_dir=out_dir)
     except Exception as exc:  # noqa: BLE001 - never surface a raw traceback to the client
-        return _err(f"convert failed: {exc}", type=type(exc).__name__)
+        return _err(f"convert failed: {exc}", cfg=cfg, type=type(exc).__name__)
 
 
 def recall(query: str, project: str | None = None, k: int = 0,
@@ -84,15 +94,21 @@ def recall(query: str, project: str | None = None, k: int = 0,
     project)."""
     if not isinstance(query, str) or not query.strip():
         return _err("'query' must be a non-empty string")
+    if len(query) > 4096:  # Hard limit before tokenization (ReDoS prevention)
+        return _err("'query' exceeds maximum length (4096 chars)")
     if projects is not None and not (isinstance(projects, list)
                                      and all(isinstance(p, str) for p in projects)):
         return _err("'projects' must be a list of project-name strings")
     cfg = _cfg(project)
     try:
+        # Enforce configured max_query_length at tool boundary
+        max_len = getattr(cfg, 'max_query_length', 4096)
+        if len(query) > max_len:
+            return _err(f"'query' exceeds configured maximum length ({max_len} chars)")
         return recall_mod.recall(cfg, query, k=k or None, projects=projects,
                                  doc=doc, entity_type=entity_type)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"recall failed: {exc}", type=type(exc).__name__)
+        return _err(f"recall failed: {exc}", cfg=cfg, type=type(exc).__name__)
 
 
 def memory_overview(project: str | None = None) -> dict:
@@ -127,7 +143,8 @@ def list_digestible(directory: str) -> dict:
                 continue  # file vanished/inaccessible between rglob and stat (TOCTOU)
         return {"status": "ok", "directory": str(base), "count": len(files), "files": out}
     except OSError as exc:  # noqa: BLE001
-        return _err(f"could not list {base}: {exc}")
+        cfg = load_config()
+        return _err(f"could not list {base}: {exc}", cfg=cfg)
 
 
 def forget(project: str | None = None, secure: bool = False) -> dict:
@@ -148,7 +165,7 @@ def diff_memory(other: str, project: str | None = None) -> dict:
         from .core import interchange
         return interchange.diff_memory(cfg, other, project=project)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"diff_memory failed: {exc}", type=type(exc).__name__)
+        return _err(f"diff_memory failed: {exc}", cfg=cfg, type=type(exc).__name__)
 
 
 def import_memory(src: str, project: str | None = None) -> dict:
@@ -162,7 +179,7 @@ def import_memory(src: str, project: str | None = None) -> dict:
         from .core import interchange
         return interchange.import_memory(cfg, src, project=project)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"import_memory failed: {exc}", type=type(exc).__name__)
+        return _err(f"import_memory failed: {exc}", cfg=cfg, type=type(exc).__name__)
 
 
 def merge_memory(sources: list[str], into: str) -> dict:
@@ -179,7 +196,7 @@ def merge_memory(sources: list[str], into: str) -> dict:
         from .core import interchange
         return interchange.merge_memory(cfg, sources, into)
     except Exception as exc:  # noqa: BLE001
-        return _err(f"merge_memory failed: {exc}", type=type(exc).__name__)
+        return _err(f"merge_memory failed: {exc}", cfg=cfg, type=type(exc).__name__)
 
 
 def memory_status() -> dict:
@@ -223,8 +240,36 @@ def _status() -> dict:
     }
 
 
+def batch_recall(queries: list[str], project: str | None = None, k: int | None = None,
+                 doc: str | None = None, entity_type: str | None = None) -> dict:
+    """Answer multiple queries in one call, returning grouped results.
+    
+    More efficient than N separate calls: shares index loading, lock acquisition,
+    and BM25 cache warming across all queries. Each query is processed independently
+    but the overhead is amortized. Token-free guarantee applies to each result.
+    
+    Args:
+        queries: List of query strings (max 50 queries per batch)
+        project: Optional project name override
+        k: Number of results per query (default: cfg.recall_k)
+        doc: Optional document filter
+        entity_type: Optional entity type filter
+    
+    Returns:
+        Dict with 'status', 'results' (list of per-query results), and 'stats'.
+    """
+    if not isinstance(queries, list) or not queries:
+        return _err("'queries' must be a non-empty list")
+    cfg = _cfg(project)
+    try:
+        from .core.recall import batch_recall as batch_recall_impl
+        return batch_recall_impl(cfg, queries, k=k, doc=doc, entity_type=entity_type)
+    except Exception as exc:  # noqa: BLE001
+        return _err(f"batch_recall failed: {exc}", cfg=cfg, type=type(exc).__name__)
+
+
 def build_server() -> FastMCP:
-    """Construct a fresh MCP server with all eleven tools registered.
+    """Construct a fresh MCP server with all twelve tools registered.
 
     A factory (not just a module singleton) so each transport owns its server +
     session manager: the stdio launcher and an opt-in HTTP server (mta/transport.py)
@@ -234,7 +279,7 @@ def build_server() -> FastMCP:
     srv = FastMCP("memorised-them-all")
     for fn in (digest, convert, recall, memory_overview, export_memory,
                list_digestible, forget, memory_status,
-               diff_memory, import_memory, merge_memory):
+               diff_memory, import_memory, merge_memory, batch_recall):
         srv.tool()(fn)
     return srv
 

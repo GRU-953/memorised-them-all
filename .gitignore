@@ -1,36 +1,36 @@
-# Python
+```
+# Python cache
 __pycache__/
-*.py[cod]
-*.egg-info/
-.eggs/
+*.pyc
+*.pyo
+*.pyd
+
+# Build artifacts
 build/
 dist/
+*.egg-info/
+
+# Dependencies
 .venv/
 venv/
-.pytest_cache/
+env/
+.env
+.env.local
+.env.*
 
-# Coverage (binary, machine-specific — never commit)
+# Logs
+*.log
+
+# Coverage reports
 .coverage
-.coverage.*
 htmlcov/
-coverage.xml
+coverage/
 
-# Runtime memory store / state
-.memorised-them-all/
-*.npz
-
-# OS / editor
-.DS_Store
-.idea/
+# IDE specific
 .vscode/
-
-# Keep the bundled vendor asset, ignore stray downloads
-sample/out/
-
-# Runtime memory artifacts (must never be committed if a digest runs in the repo dir)
-/graph.json
-/memory.md
-/mindmap.html
-/vectors.json
-/vectors.npz
-/memory/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+```

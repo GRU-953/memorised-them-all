@@ -126,8 +126,15 @@ class Config:
     # Per-file conversion timeout (seconds): each file converts in its own killable
     # subprocess, so one pathological file (a parser that hangs forever) can never stall
     # the whole batch. Scaled up by file size; capped at convert_timeout_max. 0 disables.
+    # Configurable via MTA_CONVERSION_TIMEOUT for environments with different latency tolerances.
     convert_timeout: int = field(default_factory=lambda: max(0, _env_int("MTA_CONVERT_TIMEOUT", 120)))
     convert_timeout_max: int = field(default_factory=lambda: max(0, _env_int("MTA_CONVERT_TIMEOUT_MAX", 900)))
+    
+    # Input sanitization limits (security hardening).
+    # Maximum query length for recall to prevent ReDoS and memory exhaustion attacks.
+    max_query_length: int = field(default_factory=lambda: _env_int("MTA_MAX_QUERY_LENGTH", 4096))
+    # Maximum error message length returned to clients (prevents path/stack leakage).
+    max_error_length: int = field(default_factory=lambda: _env_int("MTA_MAX_ERROR_LENGTH", 256))
 
     # Maintenance.
     auto_update: bool = field(default_factory=lambda: _env("MTA_AUTO_UPDATE", "on").lower()
@@ -228,6 +235,45 @@ class Config:
         for d in (self.projects_dir, self.project_dir, self.markdown_dir,
                   self.memory_dir, self.state_dir):
             d.mkdir(parents=True, exist_ok=True)
+
+    def validate(self) -> list[str]:
+        """Validate configuration for conflicting or dangerous settings.
+        
+        Returns a list of error messages (empty if valid).
+        This allows operators to catch misconfigurations at startup.
+        """
+        errors = []
+        # Timeout validation
+        if self.convert_timeout > 0 and self.convert_timeout_max > 0:
+            if self.convert_timeout > self.convert_timeout_max:
+                errors.append(
+                    f"MTA_CONVERT_TIMEOUT ({self.convert_timeout}s) cannot exceed "
+                    f"MTA_CONVERT_TIMEOUT_MAX ({self.convert_timeout_max}s)"
+                )
+        # Query length sanity check
+        if self.max_query_length > 65536:
+            errors.append(
+                f"MTA_MAX_QUERY_LENGTH={self.max_query_length} exceeds recommended maximum (65536); "
+                "may cause memory exhaustion or ReDoS vulnerability"
+            )
+        # Error length sanity check  
+        if self.max_error_length < 32:
+            errors.append(
+                f"MTA_MAX_ERROR_LENGTH={self.max_error_length} is too short (<32 chars); "
+                "error messages may be unreadable"
+            )
+        if self.max_error_length > 4096:
+            errors.append(
+                f"MTA_MAX_ERROR_LENGTH={self.max_error_length} is excessive (>4096 chars); "
+                "may leak sensitive information"
+            )
+        # Archive depth sanity check
+        if self.archive_max_depth > 20:
+            errors.append(
+                f"MTA_ARCHIVE_DEPTH={self.archive_max_depth} is excessive (>20); "
+                "may indicate misconfiguration or attack vector"
+            )
+        return errors
 
 
 def persist_config(cfg: "Config") -> Path:

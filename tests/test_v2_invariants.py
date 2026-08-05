@@ -45,8 +45,8 @@ def test_no_module_references_ollama():
     assert not offenders, offenders
 
 
-# ---- exactly 11 tools (v3 adds diff/import/merge); open_mindmap absent ----------------
-def test_exactly_eleven_tools():
+# ---- exactly 12 tools (v3 adds diff/import/merge, v3.2 adds batch_recall); open_mindmap absent ----------------
+def test_exactly_twelve_tools():
     from mta import server
     srv = server.build_server()
     import anyio
@@ -57,7 +57,7 @@ def test_exactly_eleven_tools():
     names = anyio.run(_names)
     assert names == {"digest", "convert", "recall", "memory_overview", "export_memory",
                      "list_digestible", "forget", "memory_status",
-                     "diff_memory", "import_memory", "merge_memory"}, names
+                     "diff_memory", "import_memory", "merge_memory", "batch_recall"}, names
 
 
 # ---- determinism: byte-identical artifacts across runs -------------------------------
