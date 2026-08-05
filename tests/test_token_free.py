@@ -71,11 +71,12 @@ def _craft_huge_store(cfg, n_units=60, n_themes=25):
     from mta.core import store
     cfg.ensure_dirs()
     # Each unit carries an oversized Bengali label + text + long doc names — exactly the
-    # shape that blew up before the cap.
+    # shape that blew up before the cap. Note: space between BN and {i} so tokenization
+    # matches query tokens (BN appended directly to digits creates a different token).
     meta = []
     for i in range(n_units):
         meta.append({"kind": "entity", "ref": f"e{i}",
-                     "label": f"{BN}{i} " * 200,
+                     "label": f"{BN} {i} " * 200,
                      "text": f"{BN} প্রকল্প {i} " * 200,
                      "docs": [f"{BN}-নথি-{i}.pdf"] * 8})
     matrix = np.zeros((len(meta), 256), dtype="float32")
